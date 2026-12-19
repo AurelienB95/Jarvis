@@ -2,9 +2,31 @@ import { GoogleGenAI } from '@google/genai';
 import type { AppConfig, Memory, Message } from '../types';
 import { formatSimilarity } from '../utils/format';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-export const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+export const SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
+export const FINAL_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
 export const DEFAULT_EMBEDDING_MODEL = 'text-embedding-004';
+
+/**
+ * Construit la chaîne ordonnée des modèles à tenter en cas d'erreur 429 / quota dépassé :
+ * - `gemini-helium` / `gemini-4-hydrogen` -> `gemini-2.5-flash` -> `gemini-2.5-flash-lite`
+ * - `gemini-2.5-flash` -> `gemini-2.5-flash-lite`
+ */
+export function getModelAttemptChain(primaryModel: string): string[] {
+  const primary = primaryModel.trim() || DEFAULT_GEMINI_MODEL;
+  const chain: string[] = [primary];
+
+  if (primary === 'gemini-2.5-flash-lite') {
+    return chain;
+  }
+
+  if (primary !== SECONDARY_FALLBACK_MODEL) {
+    chain.push(SECONDARY_FALLBACK_MODEL);
+  }
+
+  chain.push(FINAL_FALLBACK_MODEL);
+  return chain;
+}
 
 export interface GeminiUsageMetadata {
   promptTokens: number;
@@ -190,8 +212,9 @@ export async function embedText(
 
 /**
  * Génère une réponse Jarvis avec injection des mémoires dans `system_instruction`,
- * modèle principal configurable (`gemini-2.5-flash` par défaut), bascule automatique
- * vers `gemini-2.5-flash-lite` en cas de 429 / quota dépassé, et retour de `usageMetadata`.
+ * modèle principal configurable (`gemini-helium` par défaut), bascule automatique
+ * (`gemini-helium` / `gemini-4-hydrogen` -> `gemini-2.5-flash` -> `gemini-2.5-flash-lite`)
+ * en cas de 429 / quota dépassé, et retour de `usageMetadata`.
  */
 export async function generateJarvisResponse(
   config: Pick<AppConfig, 'geminiApiKey' | 'geminiModel' | 'systemPrompt'>,
@@ -206,10 +229,14 @@ export async function generateJarvisResponse(
 
   const ai = createClient(config.geminiApiKey);
   const primaryModel = config.geminiModel?.trim() || DEFAULT_GEMINI_MODEL;
+  const attemptChain = getModelAttemptChain(primaryModel);
   const systemInstruction = buildSystemPrompt(config.systemPrompt, memories);
   const input = buildInteractionInput(cleanPrompt, history);
 
-  const runWithModel = async (model: string, fallbackUsed: boolean): Promise<JarvisGenerationResult> => {
+  const runWithModel = async (
+    model: string,
+    fallbackUsed: boolean
+  ): Promise<JarvisGenerationResult> => {
     const interaction = await ai.interactions.create({
       model,
       input,
@@ -228,17 +255,21 @@ export async function generateJarvisResponse(
     };
   };
 
-  try {
-    return await runWithModel(primaryModel, false);
-  } catch (error) {
-    if (
-      isQuotaOrRateLimitError(error) &&
-      primaryModel !== FALLBACK_GEMINI_MODEL
-    ) {
-      return await runWithModel(FALLBACK_GEMINI_MODEL, true);
+  let lastError: unknown;
+  for (let index = 0; index < attemptChain.length; index++) {
+    const model = attemptChain[index];
+    const hasNextFallback = index < attemptChain.length - 1;
+    try {
+      return await runWithModel(model, index > 0);
+    } catch (error) {
+      lastError = error;
+      if (!isQuotaOrRateLimitError(error) || !hasNextFallback) {
+        throw error;
+      }
     }
-    throw error;
   }
+
+  throw lastError;
 }
 
 /**

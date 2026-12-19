@@ -8,7 +8,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   geminiApiKey: '',
   quotaLimit: 500_000,
   quotaResetDay: 1,
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-helium',
   embeddingModel: 'text-embedding-004',
   similarityThreshold: 0.7,
   maxMemoriesPerQuery: 5,

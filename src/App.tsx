@@ -102,6 +102,7 @@ export default function App() {
             isSending={chat.isSending}
             error={chat.error}
             lastUsedMemories={chat.lastUsedMemories}
+            lastModelUsed={chat.lastModelUsed}
             lastFallbackUsed={chat.lastFallbackUsed}
             onSendMessage={chat.sendMessage}
             onMemorizeMessage={chat.memorizeMessage}

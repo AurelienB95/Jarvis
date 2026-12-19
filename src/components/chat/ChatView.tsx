@@ -11,6 +11,7 @@ interface ChatViewProps {
   isSending: boolean;
   error: string | null;
   lastUsedMemories: Memory[];
+  lastModelUsed?: string | null;
   lastFallbackUsed: boolean;
   onSendMessage: (prompt: string) => Promise<Message | null>;
   onMemorizeMessage: (content: string, category: MemoryCategory) => Promise<Memory[]>;
@@ -30,6 +31,7 @@ export function ChatView({
   isSending,
   error,
   lastUsedMemories,
+  lastModelUsed,
   lastFallbackUsed,
   onSendMessage,
   onMemorizeMessage,
@@ -137,7 +139,8 @@ export function ChatView({
 
         {lastFallbackUsed && !isSending && (
           <p className="mt-3 text-xs text-amber-400/90" role="status">
-            Quota principal temporairement atteint : réponse générée via le modèle de secours gemini-2.5-flash-lite.
+            Quota principal temporairement atteint : réponse générée via le modèle de secours{' '}
+            {lastModelUsed ?? 'gemini-2.5-flash'}.
           </p>
         )}
 

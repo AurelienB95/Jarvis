@@ -3,13 +3,14 @@ import { Check, ChevronDown, Eye, EyeOff, RotateCcw, Save } from 'lucide-react';
 import type { AppConfig } from '../../types';
 import {
   DEFAULT_GEMINI_MODEL,
-  FALLBACK_GEMINI_MODEL,
+  FINAL_FALLBACK_MODEL,
+  SECONDARY_FALLBACK_MODEL,
 } from '../../services/gemini';
 
 const MODEL_OPTIONS = [
-  { value: DEFAULT_GEMINI_MODEL, label: 'gemini-2.5-flash (recommandé)' },
-  { value: FALLBACK_GEMINI_MODEL, label: 'gemini-2.5-flash-lite (rapide / éco)' },
-  { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro (raisonnement avancé)' },
+  { value: DEFAULT_GEMINI_MODEL, label: 'gemini-helium (Recommandé — rapide & économe)' },
+  { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen' },
+  { value: SECONDARY_FALLBACK_MODEL, label: 'gemini-2.5-flash' },
 ];
 
 interface SettingsViewProps {
@@ -206,7 +207,8 @@ export function SettingsView({ config, onSave, onReset }: SettingsViewProps) {
               />
             </div>
             <p className="mt-1.5 text-xs text-zinc-500">
-              Bascule automatique vers {FALLBACK_GEMINI_MODEL} en cas d’erreur 429 ou de quota dépassé.
+              Repli automatique en cas d’erreur 429 ou de quota dépassé :{' '}
+              {SECONDARY_FALLBACK_MODEL}, puis {FINAL_FALLBACK_MODEL}.
             </p>
           </div>
 

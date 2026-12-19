@@ -18,7 +18,11 @@ import {
   formatTokensCompact,
 } from './format';
 import { mapRoleFromDb, mapRoleToDb } from '../services/supabase';
-import { buildSystemPrompt, isQuotaOrRateLimitError } from '../services/gemini';
+import {
+  buildSystemPrompt,
+  getModelAttemptChain,
+  isQuotaOrRateLimitError,
+} from '../services/gemini';
 import { isConfigComplete, normalizeAppConfig } from '../services/storage';
 
 test('clampResetDayForMonth gère février non-bissextile et bissextile', () => {
@@ -132,4 +136,24 @@ test('normalizeAppConfig et isConfigComplete valident la configuration', () => {
   assert.equal(cfg.quotaLimit, 500_000);
   assert.equal(isConfigComplete(cfg), true);
   assert.equal(isConfigComplete({ ...cfg, geminiApiKey: '' }), false);
+});
+
+test('getModelAttemptChain applique la chaîne de repli 429 attendue', () => {
+  assert.deepEqual(getModelAttemptChain('gemini-helium'), [
+    'gemini-helium',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+  ]);
+  assert.deepEqual(getModelAttemptChain('gemini-4-hydrogen'), [
+    'gemini-4-hydrogen',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+  ]);
+  assert.deepEqual(getModelAttemptChain('gemini-2.5-flash'), [
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+  ]);
+  assert.deepEqual(getModelAttemptChain('gemini-2.5-flash-lite'), [
+    'gemini-2.5-flash-lite',
+  ]);
 });
