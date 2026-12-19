@@ -12,6 +12,23 @@ export type MemoryCategory =
 
 export type QuotaAction = 'chat' | 'embedding' | 'memory_extraction';
 
+export interface BinaryInlineData {
+  mimeType: string;
+  /** Contenu encodé en base64 brut (sans préfixe data:...;base64,). */
+  data: string;
+}
+
+export interface ChatAttachment {
+  name: string;
+  mimeType: string;
+  kind: 'text' | 'binary';
+  size: number;
+  /** Contenu brut pour .txt, .md, .csv, .json */
+  textContent?: string;
+  /** Charge binaire base64 pour .pdf et images (.png, .jpg, .webp) */
+  inlineData?: BinaryInlineData;
+}
+
 export interface Message {
   id: string;
   role: MessageRole;
@@ -21,6 +38,7 @@ export interface Message {
   tokensUsed?: number;
   memoryIds?: string[];
   model?: string;
+  attachmentName?: string;
   error?: string;
 }
 
@@ -36,6 +54,13 @@ export interface Memory {
   sourceMessageId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PendingMemory {
+  id: string;
+  content: string;
+  category: MemoryCategory;
+  selected: boolean;
 }
 
 export interface QuotaLog {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Gauge, Trash2 } from 'lucide-react';
+import { Brain, Gauge, Loader2, Trash2 } from 'lucide-react';
 import { useConfig } from './hooks/useConfig';
 import { useQuota } from './hooks/useQuota';
 import { useMemories } from './hooks/useMemories';
@@ -43,7 +43,25 @@ export default function App() {
       : 'text-zinc-300 border-zinc-800 hover:border-zinc-700 hover:text-zinc-100';
 
   const headerAction = (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5">
+      {activeTab === 'chat' && isConfigured && chat.messages.length > 0 && (
+        <button
+          type="button"
+          onClick={() => void chat.proposeMemoriesFromChat()}
+          disabled={chat.isExtractingMemories || chat.isSending}
+          aria-label="Extraire la mémoire de la conversation"
+          title="Extraire la mémoire"
+          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-40 whitespace-nowrap shrink-0"
+        >
+          {chat.isExtractingMemories ? (
+            <Loader2 className="h-4 w-4 animate-spin text-sky-400" aria-hidden="true" />
+          ) : (
+            <Brain className="h-4 w-4" aria-hidden="true" />
+          )}
+          <span className="hidden sm:inline">Extraire la mémoire</span>
+        </button>
+      )}
+
       {activeTab === 'chat' && chat.messages.length > 0 && (
         confirmClearChat ? (
           <div className="flex items-center gap-1">
@@ -101,11 +119,19 @@ export default function App() {
             isLoadingHistory={chat.isLoadingHistory}
             isSending={chat.isSending}
             error={chat.error}
+            extractionNotice={chat.extractionNotice}
+            pendingMemories={chat.pendingMemories}
+            isSavingPendingMemories={chat.isSavingPendingMemories}
             lastUsedMemories={chat.lastUsedMemories}
             lastModelUsed={chat.lastModelUsed}
             lastFallbackUsed={chat.lastFallbackUsed}
             onSendMessage={chat.sendMessage}
             onMemorizeMessage={chat.memorizeMessage}
+            onUpdatePendingMemory={chat.updatePendingMemory}
+            onToggleAllPendingMemories={chat.toggleAllPendingMemories}
+            onConfirmPendingMemories={chat.savePendingMemories}
+            onDismissPendingMemories={chat.dismissPendingMemories}
+            onClearExtractionNotice={chat.clearExtractionNotice}
             onOpenSettings={() => setActiveTab('settings')}
           />
         )}

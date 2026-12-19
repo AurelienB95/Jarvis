@@ -1,6 +1,20 @@
 import { GoogleGenAI } from '@google/genai';
-import type { AppConfig, Memory, Message } from '../types';
+import type {
+  AppConfig,
+  ChatAttachment,
+  Memory,
+  Message,
+} from '../types';
 import { formatSimilarity } from '../utils/format';
+import {
+  buildTextPromptWithAttachment,
+  isImageMimeType,
+} from '../utils/attachment';
+import {
+  parseExtractedMemoriesJson,
+  VALID_MEMORY_CATEGORIES,
+  type ExtractedMemoryCandidate,
+} from '../utils/memoryExtraction';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 export const SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
@@ -126,17 +140,21 @@ export function buildSystemPrompt(
   ].join('\n');
 }
 
+type InteractionContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mime_type: string; data: string }
+  | { type: 'document'; mime_type: string; data: string };
+
+type InteractionTurn =
+  | { type: 'user_input'; content: InteractionContentBlock[] }
+  | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> };
+
 function buildInteractionInput(
   prompt: string,
-  history: Message[]
-): Array<
-  | { type: 'user_input'; content: Array<{ type: 'text'; text: string }> }
-  | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
-> {
-  const turns: Array<
-    | { type: 'user_input'; content: Array<{ type: 'text'; text: string }> }
-    | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
-  > = [];
+  history: Message[],
+  attachment?: ChatAttachment
+): InteractionTurn[] {
+  const turns: InteractionTurn[] = [];
 
   for (const message of history) {
     const text = message.content.trim();
@@ -157,9 +175,30 @@ function buildInteractionInput(
     }
   }
 
+  const finalContent: InteractionContentBlock[] = [];
+
+  if (attachment?.kind === 'binary' && attachment.inlineData) {
+    const { mimeType, data } = attachment.inlineData;
+    finalContent.push({
+      type: isImageMimeType(mimeType) ? 'image' : 'document',
+      mime_type: mimeType,
+      data,
+    });
+  }
+
+  const textPayload =
+    attachment?.kind === 'text'
+      ? buildTextPromptWithAttachment(prompt, attachment)
+      : prompt.trim() || 'Analyse ce fichier joint.';
+
+  finalContent.push({
+    type: 'text',
+    text: textPayload,
+  });
+
   turns.push({
     type: 'user_input',
-    content: [{ type: 'text', text: prompt.trim() }],
+    content: finalContent,
   });
 
   return turns;
@@ -220,10 +259,11 @@ export async function generateJarvisResponse(
   config: Pick<AppConfig, 'geminiApiKey' | 'geminiModel' | 'systemPrompt'>,
   prompt: string,
   history: Message[],
-  memories: Memory[]
+  memories: Memory[],
+  attachment?: ChatAttachment
 ): Promise<JarvisGenerationResult> {
   const cleanPrompt = prompt.trim();
-  if (!cleanPrompt) {
+  if (!cleanPrompt && !attachment) {
     throw new Error('Le message utilisateur ne peut pas être vide.');
   }
 
@@ -231,7 +271,7 @@ export async function generateJarvisResponse(
   const primaryModel = config.geminiModel?.trim() || DEFAULT_GEMINI_MODEL;
   const attemptChain = getModelAttemptChain(primaryModel);
   const systemInstruction = buildSystemPrompt(config.systemPrompt, memories);
-  const input = buildInteractionInput(cleanPrompt, history);
+  const input = buildInteractionInput(cleanPrompt, history, attachment);
 
   const runWithModel = async (
     model: string,
@@ -272,9 +312,116 @@ export async function generateJarvisResponse(
   throw lastError;
 }
 
+export interface ExtractedMemoriesResult {
+  items: ExtractedMemoryCandidate[];
+  model: string;
+  fallbackUsed: boolean;
+  usageMetadata: GeminiUsageMetadata;
+}
+
+const EXTRACTION_SYSTEM_INSTRUCTION = [
+  'Tu es un extracteur de mémoire factuelle pour un assistant personnel.',
+  "Analyse l'historique de conversation fourni et identifie uniquement les faits importants, décisions prises, contraintes durables, tâches ou préférences de l'utilisateur qui méritent d'être retenus à long terme.",
+  'Ignore les salutations, banalités, reformulations ou réponses génériques sans valeur durable.',
+  'Rédige chaque entrée de façon concise, autonome et à la troisième personne (ou en phrase factuelle claire en français).',
+  "Retourne UNIQUEMENT un tableau JSON d'objets { \"content\": string, \"category\": \"preference\" | \"fact\" | \"project\" | \"task\" | \"note\" | \"other\" }.",
+  "S'il n'y a rien d'important à retenir, retourne [].",
+].join(' ');
+
+/**
+ * Envoie l'historique récent de la conversation à Gemini et retourne uniquement
+ * un tableau structuré d'éléments mémoire `{ content, category }`.
+ */
+export async function extractMemoriesFromHistory(
+  config: Pick<AppConfig, 'geminiApiKey' | 'geminiModel'>,
+  messages: Message[]
+): Promise<ExtractedMemoriesResult> {
+  const usableMessages = messages
+    .filter((msg) => msg.status !== 'error' && msg.role !== 'system' && msg.content.trim().length > 0)
+    .slice(-20);
+
+  if (usableMessages.length === 0) {
+    return {
+      items: [],
+      model: config.geminiModel?.trim() || DEFAULT_GEMINI_MODEL,
+      fallbackUsed: false,
+      usageMetadata: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    };
+  }
+
+  const transcript = usableMessages
+    .map((msg) => `${msg.role === 'user' ? 'Utilisateur' : 'Jarvis'} : ${msg.content.trim()}`)
+    .join('\n\n');
+
+  const ai = createClient(config.geminiApiKey);
+  const primaryModel = config.geminiModel?.trim() || DEFAULT_GEMINI_MODEL;
+  const attemptChain = getModelAttemptChain(primaryModel);
+
+  const runExtraction = async (
+    model: string,
+    fallbackUsed: boolean
+  ): Promise<ExtractedMemoriesResult> => {
+    const interaction = await ai.interactions.create({
+      model,
+      input: `Historique de conversation à analyser :\n\n${transcript}`,
+      system_instruction: EXTRACTION_SYSTEM_INSTRUCTION,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              content: {
+                type: 'string',
+                description: 'Fait, préférence, décision ou contrainte concise à retenir.',
+              },
+              category: {
+                type: 'string',
+                enum: [...VALID_MEMORY_CATEGORIES],
+                description: 'Catégorie de la mémoire.',
+              },
+            },
+            required: ['content', 'category'],
+          },
+        },
+      },
+    });
+
+    const items = parseExtractedMemoriesJson(interaction.output_text ?? '[]');
+    const usageMetadata = extractUsageMetadata(interaction.usage);
+
+    return {
+      items,
+      model,
+      fallbackUsed,
+      usageMetadata,
+    };
+  };
+
+  let lastError: unknown;
+  for (let index = 0; index < attemptChain.length; index++) {
+    const model = attemptChain[index];
+    const hasNextFallback = index < attemptChain.length - 1;
+    try {
+      return await runExtraction(model, index > 0);
+    } catch (error) {
+      lastError = error;
+      if (!isQuotaOrRateLimitError(error) || !hasNextFallback) {
+        throw error;
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 /**
  * Fabrique liée à une instance de `AppConfig`, exposant les signatures directes
- * `embedText(text)` et `generateJarvisResponse(prompt, history, memories)`.
+ * `embedText(text)`, `generateJarvisResponse(prompt, history, memories, attachment?)`
+ * et `extractMemoriesFromHistory(messages)`.
  */
 export function createGeminiService(config: AppConfig) {
   return {
@@ -282,7 +429,10 @@ export function createGeminiService(config: AppConfig) {
     generateJarvisResponse: (
       prompt: string,
       history: Message[],
-      memories: Memory[]
-    ) => generateJarvisResponse(config, prompt, history, memories),
+      memories: Memory[],
+      attachment?: ChatAttachment
+    ) => generateJarvisResponse(config, prompt, history, memories, attachment),
+    extractMemoriesFromHistory: (messages: Message[]) =>
+      extractMemoriesFromHistory(config, messages),
   };
 }

@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
-import { BookmarkPlus, Check, Loader2, Square, Volume2 } from 'lucide-react';
+import {
+  BookmarkPlus,
+  Check,
+  Loader2,
+  Paperclip,
+  Square,
+  Volume2,
+} from 'lucide-react';
 import type { Memory, MemoryCategory, Message } from '../../types';
+import { parseStoredAttachment } from '../../utils/attachment';
 import { formatTime, formatTokens } from '../../utils/format';
 import { MemoryBadge } from './MemoryBadge';
 
@@ -72,11 +80,21 @@ export function MessageBubble({
   };
 
   if (isUser) {
+    const parsed = parseStoredAttachment(message.content);
+    const attachmentName = message.attachmentName ?? parsed.attachmentName;
+    const displayText = parsed.attachmentName ? parsed.body : message.content;
+
     return (
       <div className="flex justify-end">
         <div className="max-w-[85%] sm:max-w-[72%]">
           <div className="rounded-2xl rounded-br-sm bg-zinc-800/90 px-4 py-3 text-[15px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words">
-            {message.content}
+            {attachmentName && (
+              <div className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-zinc-900/70 px-2.5 py-1 text-xs font-medium text-sky-300">
+                <Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{attachmentName}</span>
+              </div>
+            )}
+            {displayText && <p>{displayText}</p>}
           </div>
           <div className="mt-1.5 flex items-center justify-end gap-2 px-1 text-xs text-zinc-500">
             <span className="tabular-nums">{formatTime(message.createdAt)}</span>

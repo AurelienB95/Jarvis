@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AppConfig,
+  ChatAttachment,
   Memory,
   MemoryCategory,
   Message,
+  PendingMemory,
   QuotaLog,
 } from '../types';
 import {
@@ -14,8 +16,14 @@ import {
   insertQuotaLog,
   matchMemories,
 } from '../services/supabase';
-import { embedText, generateJarvisResponse } from '../services/gemini';
+import {
+  embedText,
+  extractMemoriesFromHistory,
+  generateJarvisResponse,
+} from '../services/gemini';
+import { buildStoredMessageContent } from '../utils/attachment';
 import { chunkText, DEFAULT_CHUNK_SIZE } from '../utils/chunk';
+import { detectMemorizationIntent } from '../utils/memoryExtraction';
 import type { LogUsageInput } from './useQuota';
 
 const RECENT_HISTORY_LIMIT = 12;
@@ -34,6 +42,10 @@ export function useChat(
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isMemorizing, setIsMemorizing] = useState(false);
+  const [pendingMemories, setPendingMemories] = useState<PendingMemory[]>([]);
+  const [isExtractingMemories, setIsExtractingMemories] = useState(false);
+  const [isSavingPendingMemories, setIsSavingPendingMemories] = useState(false);
+  const [extractionNotice, setExtractionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastUsedMemories, setLastUsedMemories] = useState<Memory[]>([]);
   const [lastModelUsed, setLastModelUsed] = useState<string | null>(null);
@@ -96,9 +108,12 @@ export function useChat(
    * (5) Enregistre les tokens consommés dans `quota_logs`
    */
   const sendMessage = useCallback(
-    async (rawPrompt: string): Promise<Message | null> => {
+    async (
+      rawPrompt: string,
+      attachment?: ChatAttachment
+    ): Promise<Message | null> => {
       const prompt = rawPrompt.trim();
-      if (!prompt) {
+      if (!prompt && !attachment) {
         return null;
       }
 
@@ -109,11 +124,15 @@ export function useChat(
         throw new Error(msg);
       }
 
+      const storedContent = buildStoredMessageContent(prompt, attachment?.name);
+      const embeddingQuery = prompt || `Analyse du fichier ${attachment?.name ?? ''}`.trim();
+
       const tempUserId = `pending-user-${Date.now()}`;
       const optimisticUserMessage: Message = {
         id: tempUserId,
         role: 'user',
-        content: prompt,
+        content: storedContent,
+        attachmentName: attachment?.name,
         createdAt: new Date().toISOString(),
         status: 'pending',
       };
@@ -128,18 +147,19 @@ export function useChat(
 
       try {
         // (1) Vectorisation de la question
-        const queryEmbedding = await embedText(config, prompt);
+        const queryEmbedding = await embedText(config, embeddingQuery);
 
         // (2) Récupération des mémoires pertinentes (pgvector)
         const matchedMemories = await matchMemories(config, queryEmbedding);
         setLastUsedMemories(matchedMemories);
 
-        // (3) Génération de la réponse Jarvis avec mémoires + historique récent
+        // (3) Génération de la réponse Jarvis avec mémoires + historique récent + pièce jointe éventuelle
         const generation = await generateJarvisResponse(
           config,
           prompt,
           recentHistory,
-          matchedMemories
+          matchedMemories,
+          attachment
         );
         setLastModelUsed(generation.model);
         setLastFallbackUsed(generation.fallbackUsed);
@@ -147,11 +167,16 @@ export function useChat(
         const assistantContent =
           generation.text || "Je n'ai pas pu générer de réponse pour cette demande.";
 
-        // (4) Enregistrement du message utilisateur et de la réponse dans Supabase
+        // (4) Enregistrement dans Supabase : libellé texte propre (jamais de base64)
         const savedUser = await insertMessage(config, {
           role: 'user',
-          content: prompt,
+          content: storedContent,
         });
+
+        const enrichedUser: Message = {
+          ...savedUser,
+          attachmentName: attachment?.name,
+        };
 
         const savedAssistant = await insertMessage(config, {
           role: 'assistant',
@@ -167,7 +192,7 @@ export function useChat(
 
         setMessages((prev) => [
           ...prev.filter((item) => item.id !== tempUserId),
-          savedUser,
+          enrichedUser,
           enrichedAssistant,
         ]);
 
@@ -183,6 +208,16 @@ export function useChat(
           await optionsRef.current.logUsage(usagePayload);
         } else {
           await insertQuotaLog(config, usagePayload);
+        }
+
+        // Déclenchement automatique de l'extraction si l'utilisateur demande de retenir / mémoriser
+        if (detectMemorizationIntent(prompt)) {
+          const updatedHistory = [
+            ...messages.filter((item) => item.id !== tempUserId),
+            enrichedUser,
+            enrichedAssistant,
+          ];
+          void proposeMemoriesFromChat(updatedHistory);
         }
 
         return enrichedAssistant;
@@ -269,6 +304,157 @@ export function useChat(
     [config, isConfigured]
   );
 
+  /**
+   * Extrait des propositions de mémoire à partir de l'historique récent de la conversation
+   * et remplit `pendingMemories` pour validation dans MemoryReviewModal.
+   */
+  const proposeMemoriesFromChat = useCallback(
+    async (sourceMessages?: Message[]): Promise<PendingMemory[]> => {
+      if (!isConfigured) {
+        setError(
+          'Configuration incomplète : renseignez Supabase et Gemini avant d’extraire la mémoire.'
+        );
+        return [];
+      }
+
+      const history = (sourceMessages ?? messages).filter(
+        (msg) => msg.status !== 'error' && msg.role !== 'system'
+      );
+      if (history.length === 0) {
+        setExtractionNotice('Aucun message à analyser pour extraire la mémoire.');
+        return [];
+      }
+
+      setIsExtractingMemories(true);
+      setExtractionNotice(null);
+      setError(null);
+
+      try {
+        const result = await extractMemoriesFromHistory(config, history);
+
+        if (result.usageMetadata.totalTokens > 0) {
+          const usagePayload: LogUsageInput = {
+            model: result.model,
+            promptTokens: result.usageMetadata.promptTokens,
+            completionTokens: result.usageMetadata.completionTokens,
+            totalTokens: result.usageMetadata.totalTokens,
+          };
+          if (optionsRef.current?.logUsage) {
+            await optionsRef.current.logUsage(usagePayload);
+          } else {
+            await insertQuotaLog(config, usagePayload);
+          }
+        }
+
+        if (result.items.length === 0) {
+          setExtractionNotice(
+            'Aucun fait ou préférence durable à extraire de cette discussion.'
+          );
+          setPendingMemories([]);
+          return [];
+        }
+
+        const stamp = Date.now();
+        const proposals: PendingMemory[] = result.items.map((item, idx) => ({
+          id: `pending-memory-${stamp}-${idx}`,
+          content: item.content,
+          category: item.category,
+          selected: true,
+        }));
+
+        setPendingMemories(proposals);
+        return proposals;
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Erreur lors de l’extraction des mémoires.';
+        setError(message);
+        return [];
+      } finally {
+        setIsExtractingMemories(false);
+      }
+    },
+    [config, isConfigured, messages]
+  );
+
+  const updatePendingMemory = useCallback(
+    (
+      id: string,
+      patch: Partial<Pick<PendingMemory, 'content' | 'category' | 'selected'>>
+    ) => {
+      setPendingMemories((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      );
+    },
+    []
+  );
+
+  const toggleAllPendingMemories = useCallback((selected: boolean) => {
+    setPendingMemories((prev) => prev.map((item) => ({ ...item, selected })));
+  }, []);
+
+  const dismissPendingMemories = useCallback(() => {
+    setPendingMemories([]);
+  }, []);
+
+  const clearExtractionNotice = useCallback(() => {
+    setExtractionNotice(null);
+  }, []);
+
+  const savePendingMemories = useCallback(async (): Promise<Memory[]> => {
+    const selectedItems = pendingMemories.filter(
+      (item) => item.selected && item.content.trim().length > 0
+    );
+    if (selectedItems.length === 0) {
+      setPendingMemories([]);
+      return [];
+    }
+
+    if (!isConfigured) {
+      throw new Error(
+        'Configuration incomplète : renseignez Supabase et Gemini avant de sauvegarder.'
+      );
+    }
+
+    setIsSavingPendingMemories(true);
+    setError(null);
+
+    try {
+      const created: Memory[] = [];
+
+      for (const item of selectedItems) {
+        const cleanContent = item.content.trim();
+        const embedding = await embedText(config, cleanContent);
+        const saved = await insertMemory(config, {
+          content: cleanContent,
+          category: item.category,
+          embedding,
+          metadata: { source: 'chat_extraction' },
+        });
+        created.push(saved);
+      }
+
+      optionsRef.current?.onMemorySaved?.(created);
+      setPendingMemories([]);
+      setExtractionNotice(
+        created.length > 1
+          ? `${created.length} mémoires enregistrées dans Supabase.`
+          : '1 mémoire enregistrée dans Supabase.'
+      );
+      return created;
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Erreur lors de la sauvegarde des mémoires sélectionnées.';
+      setError(message);
+      throw err;
+    } finally {
+      setIsSavingPendingMemories(false);
+    }
+  }, [config, isConfigured, pendingMemories]);
+
   const clearHistory = useCallback(async (): Promise<void> => {
     if (!canReadSupabase) {
       setMessages([]);
@@ -280,6 +466,8 @@ export function useChat(
       await clearMessages(config);
       setMessages([]);
       setLastUsedMemories([]);
+      setPendingMemories([]);
+      setExtractionNotice(null);
     } catch (err) {
       const message =
         err instanceof Error
@@ -295,6 +483,10 @@ export function useChat(
     isLoadingHistory,
     isSending,
     isMemorizing,
+    pendingMemories,
+    isExtractingMemories,
+    isSavingPendingMemories,
+    extractionNotice,
     error,
     lastUsedMemories,
     lastModelUsed,
@@ -302,6 +494,12 @@ export function useChat(
     refreshHistory,
     sendMessage,
     memorizeMessage,
+    proposeMemoriesFromChat,
+    updatePendingMemory,
+    toggleAllPendingMemories,
+    dismissPendingMemories,
+    clearExtractionNotice,
+    savePendingMemories,
     clearHistory,
   };
 }
