@@ -12,13 +12,16 @@ import { getPeriodKey } from '../utils/quota';
 /** Rôles autorisés par la contrainte CHECK de la table Supabase `messages`. */
 export type DbMessageRole = 'user' | 'model';
 
+export const DEFAULT_SIMILARITY_THRESHOLD = 0.5;
+export const RELAXED_SIMILARITY_THRESHOLD = 0.3;
+
 interface DbMemoryRow {
   id: string;
   content: string;
   category: string | null;
   metadata: Record<string, unknown> | null;
   embedding: number[] | string | null;
-  similarity?: number | null;
+  similarity?: number | string | null;
   created_at: string;
 }
 
@@ -103,16 +106,18 @@ export function mapRoleFromDb(role: DbMessageRole): 'user' | 'assistant' {
 }
 
 function mapMemoryRow(row: DbMemoryRow): Memory {
+  const parsedSimilarity =
+    row.similarity !== null && row.similarity !== undefined
+      ? Number(row.similarity)
+      : NaN;
+
   return {
     id: row.id,
     content: row.content,
     category: normalizeCategory(row.category),
     metadata: row.metadata ?? undefined,
     embedding: parseEmbedding(row.embedding),
-    similarity:
-      typeof row.similarity === 'number' && Number.isFinite(row.similarity)
-        ? row.similarity
-        : undefined,
+    similarity: Number.isFinite(parsedSimilarity) ? parsedSimilarity : undefined,
     createdAt: row.created_at,
     updatedAt: row.created_at,
   };
@@ -317,7 +322,10 @@ export async function matchMemories(
   options?: { matchThreshold?: number; matchCount?: number }
 ): Promise<Memory[]> {
   const supabase = getSupabaseClient(config);
-  const matchThreshold = options?.matchThreshold ?? config.similarityThreshold ?? 0.7;
+  const matchThreshold =
+    options?.matchThreshold ??
+    config.similarityThreshold ??
+    DEFAULT_SIMILARITY_THRESHOLD;
   const matchCount = options?.matchCount ?? config.maxMemoriesPerQuery ?? 5;
 
   const { data, error } = await supabase.rpc('match_memories', {

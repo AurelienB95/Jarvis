@@ -10,11 +10,14 @@ import type {
 } from '../types';
 import {
   clearMessages,
+  DEFAULT_SIMILARITY_THRESHOLD,
+  fetchMemories,
   fetchMessages,
   insertMemory,
   insertMessage,
   insertQuotaLog,
   matchMemories,
+  RELAXED_SIMILARITY_THRESHOLD,
 } from '../services/supabase';
 import {
   embedText,
@@ -24,9 +27,16 @@ import {
 import { buildStoredMessageContent } from '../utils/attachment';
 import { chunkText, DEFAULT_CHUNK_SIZE } from '../utils/chunk';
 import { detectMemorizationIntent } from '../utils/memoryExtraction';
+import {
+  detectMemoryRecallIntent,
+  mergeMemories,
+} from '../utils/memoryRetrieval';
 import type { LogUsageInput } from './useQuota';
 
 const RECENT_HISTORY_LIMIT = 12;
+const BROAD_RECALL_LIMIT = 20;
+const CORE_PREFERENCES_LIMIT = 8;
+const RPC_FALLBACK_LIMIT = 15;
 
 export interface UseChatOptions {
   logUsage?: (entry: LogUsageInput) => Promise<QuotaLog | null | void>;
@@ -153,14 +163,86 @@ export function useChat(
       setError(null);
 
       try {
-        // (1) Vectorisation de la question
-        const queryEmbedding = await embedText(config, embeddingQuery);
+        // (1) Récupération multi-niveaux de la mémoire à long terme (toutes conversations confondues)
+        const recallIntent = detectMemoryRecallIntent(embeddingQuery);
+        const configuredThreshold =
+          config.similarityThreshold ?? DEFAULT_SIMILARITY_THRESHOLD;
+        const maxPerQuery = config.maxMemoriesPerQuery ?? 5;
 
-        // (2) Récupération des mémoires pertinentes (pgvector)
-        const matchedMemories = await matchMemories(config, queryEmbedding);
+        const corePreferencesPromise = fetchMemories(config, {
+          category: 'preference',
+          limit: CORE_PREFERENCES_LIMIT,
+        }).catch(() => [] as Memory[]);
+
+        const recallMemoriesPromise: Promise<Memory[]> = recallIntent.isBroadRecall
+          ? (recallIntent.categories.length > 0
+              ? Promise.all(
+                  recallIntent.categories.map((category) =>
+                    fetchMemories(config, {
+                      category,
+                      limit: BROAD_RECALL_LIMIT,
+                    }).catch(() => [] as Memory[])
+                  )
+                ).then((lists) => mergeMemories(...lists))
+              : fetchMemories(config, { limit: BROAD_RECALL_LIMIT }).catch(
+                  () => [] as Memory[]
+                ))
+          : Promise.resolve([]);
+
+        const vectorResultPromise: Promise<{
+          matches: Memory[];
+          warning: string | null;
+        }> = (async () => {
+          try {
+            const queryEmbedding = await embedText(config, embeddingQuery);
+            let matches = await matchMemories(config, queryEmbedding, {
+              matchThreshold: configuredThreshold,
+              matchCount: maxPerQuery,
+            });
+
+            if (
+              matches.length === 0 &&
+              configuredThreshold > RELAXED_SIMILARITY_THRESHOLD
+            ) {
+              matches = await matchMemories(config, queryEmbedding, {
+                matchThreshold: RELAXED_SIMILARITY_THRESHOLD,
+                matchCount: maxPerQuery,
+              });
+            }
+
+            return { matches, warning: null };
+          } catch (memoryErr) {
+            const warning =
+              memoryErr instanceof Error
+                ? `Mémoire vectorielle indisponible (repli activé) : ${memoryErr.message}`
+                : 'Mémoire vectorielle indisponible : repli sur les mémoires récentes.';
+            const fallback = await fetchMemories(config, {
+              limit: RPC_FALLBACK_LIMIT,
+            }).catch(() => [] as Memory[]);
+            return { matches: fallback, warning };
+          }
+        })();
+
+        const [vectorResult, recallMemories, corePreferences] =
+          await Promise.all([
+            vectorResultPromise,
+            recallMemoriesPromise,
+            corePreferencesPromise,
+          ]);
+        const vectorMatches = vectorResult.matches;
+        const memoryWarning = vectorResult.warning;
+
+        const maxTotal = recallIntent.isBroadRecall
+          ? BROAD_RECALL_LIMIT
+          : Math.max(maxPerQuery, 10);
+        const matchedMemories = mergeMemories(
+          vectorMatches,
+          recallMemories,
+          corePreferences
+        ).slice(0, maxTotal);
         setLastUsedMemories(matchedMemories);
 
-        // (3) Génération de la réponse Jarvis avec mémoires + historique récent + pièces jointes éventuelles
+        // (2) Génération de la réponse Jarvis avec mémoires + historique récent + pièces jointes éventuelles
         const generation = await generateJarvisResponse(
           config,
           prompt,
@@ -196,6 +278,8 @@ export function useChat(
           model: generation.model,
           tokensUsed: generation.usageMetadata.totalTokens,
           memoryIds: matchedMemories.map((memory) => memory.id),
+          referencedMemories: matchedMemories,
+          memoryChecked: true,
         };
 
         setMessages((prev) => [
@@ -203,6 +287,10 @@ export function useChat(
           enrichedUser,
           enrichedAssistant,
         ]);
+
+        if (memoryWarning) {
+          setError(memoryWarning);
+        }
 
         // (5) Enregistrement de la consommation de tokens dans quota_logs
         const usagePayload: LogUsageInput = {

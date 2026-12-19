@@ -10,7 +10,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   quotaResetDay: 1,
   geminiModel: 'gemini-helium',
   embeddingModel: 'gemini-embedding-001',
-  similarityThreshold: 0.7,
+  similarityThreshold: 0.5,
   maxMemoriesPerQuery: 5,
   systemPrompt:
     "Tu es Jarvis, un assistant personnel francophone concis, précis et proactif. Utilise le contexte mémoire fourni lorsqu'il est pertinent, sans inventer d'informations.",

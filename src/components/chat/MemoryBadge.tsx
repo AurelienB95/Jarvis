@@ -5,13 +5,21 @@ import { formatSimilarity } from '../../utils/format';
 
 interface MemoryBadgeProps {
   memories: Memory[];
+  checked?: boolean;
 }
 
-export function MemoryBadge({ memories }: MemoryBadgeProps) {
+export function MemoryBadge({ memories, checked = false }: MemoryBadgeProps) {
   const [expanded, setExpanded] = useState(false);
 
   if (!memories || memories.length === 0) {
-    return null;
+    if (!checked) {
+      return null;
+    }
+    return (
+      <p className="mt-2.5 text-xs text-zinc-500">
+        Mémoire consultée · 0 résultat pertinent
+      </p>
+    );
   }
 
   const label =
@@ -41,13 +49,13 @@ export function MemoryBadge({ memories }: MemoryBadgeProps) {
             <li key={memory.id} className="text-xs leading-relaxed text-zinc-400">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
                 <span className="capitalize">{memory.category}</span>
-                {typeof memory.similarity === 'number' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      {formatSimilarity(memory.similarity)}
-                    </span>
-                  </>
+                <span aria-hidden="true">·</span>
+                {typeof memory.similarity === 'number' ? (
+                  <span className="font-mono tabular-nums">
+                    {formatSimilarity(memory.similarity)}
+                  </span>
+                ) : (
+                  <span>globale</span>
                 )}
               </div>
               <p className="mt-0.5 text-zinc-300 line-clamp-3">{memory.content}</p>

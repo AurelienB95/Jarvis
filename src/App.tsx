@@ -122,7 +122,6 @@ export default function App() {
             extractionNotice={chat.extractionNotice}
             pendingMemories={chat.pendingMemories}
             isSavingPendingMemories={chat.isSavingPendingMemories}
-            lastUsedMemories={chat.lastUsedMemories}
             lastModelUsed={chat.lastModelUsed}
             lastFallbackUsed={chat.lastFallbackUsed}
             onSendMessage={chat.sendMessage}

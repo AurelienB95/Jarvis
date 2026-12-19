@@ -281,7 +281,7 @@ export function SettingsView({ config, onSave, onReset }: SettingsViewProps) {
                     min={0}
                     max={1}
                     step={0.05}
-                    value={form.similarityThreshold ?? 0.7}
+                    value={form.similarityThreshold ?? 0.5}
                     onChange={(e) =>
                       updateField(
                         'similarityThreshold',
@@ -290,6 +290,9 @@ export function SettingsView({ config, onSave, onReset }: SettingsViewProps) {
                     }
                     className="mt-1.5 h-11 w-full rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 font-mono text-sm text-zinc-100 tabular-nums focus:border-sky-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                   />
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Recommandé : 0.4 à 0.6 (repli auto à 0.3 si aucun résultat).
+                  </p>
                 </div>
                 <div>
                   <label

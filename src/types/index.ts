@@ -39,6 +39,8 @@ export interface Message {
   status?: MessageStatus;
   tokensUsed?: number;
   memoryIds?: string[];
+  referencedMemories?: Memory[];
+  memoryChecked?: boolean;
   model?: string;
   attachmentName?: string;
   attachmentNames?: string[];

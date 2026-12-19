@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Loader2, Settings, X } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -20,7 +20,6 @@ interface ChatViewProps {
   extractionNotice?: string | null;
   pendingMemories: PendingMemory[];
   isSavingPendingMemories: boolean;
-  lastUsedMemories: Memory[];
   lastModelUsed?: string | null;
   lastFallbackUsed: boolean;
   onSendMessage: (
@@ -54,7 +53,6 @@ export function ChatView({
   extractionNotice,
   pendingMemories,
   isSavingPendingMemories,
-  lastUsedMemories,
   lastModelUsed,
   lastFallbackUsed,
   onSendMessage,
@@ -67,24 +65,10 @@ export function ChatView({
   onOpenSettings,
 }: ChatViewProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const [memoryMap, setMemoryMap] = useState<Record<string, Memory[]>>({});
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isSending]);
-
-  useEffect(() => {
-    const lastAssistant = [...messages]
-      .reverse()
-      .find((item) => item.role === 'assistant');
-
-    if (lastAssistant && lastUsedMemories.length > 0 && !memoryMap[lastAssistant.id]) {
-      setMemoryMap((prev) => ({
-        ...prev,
-        [lastAssistant.id]: lastUsedMemories,
-      }));
-    }
-  }, [messages, lastUsedMemories, memoryMap]);
 
   const handleSend = async (prompt: string, attachments?: ChatAttachment[]) => {
     await onSendMessage(prompt, attachments);
@@ -150,7 +134,7 @@ export function ChatView({
               <MessageBubble
                 key={message.id}
                 message={message}
-                referencedMemories={memoryMap[message.id]}
+                referencedMemories={message.referencedMemories}
                 onMemorize={
                   message.role === 'assistant' ? handleMemorize : undefined
                 }

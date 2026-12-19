@@ -141,8 +141,11 @@ export function MessageBubble({
           {message.content}
         </div>
 
-        {referencedMemories && referencedMemories.length > 0 && (
-          <MemoryBadge memories={referencedMemories} />
+        {(message.memoryChecked || (referencedMemories && referencedMemories.length > 0)) && (
+          <MemoryBadge
+            memories={referencedMemories ?? []}
+            checked={message.memoryChecked}
+          />
         )}
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/60 pt-2.5">

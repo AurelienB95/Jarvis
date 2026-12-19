@@ -15,6 +15,7 @@ import {
   VALID_MEMORY_CATEGORIES,
   type ExtractedMemoryCandidate,
 } from '../utils/memoryExtraction';
+import { normalizeEmbeddingVector } from '../utils/memoryRetrieval';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 export const SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
@@ -128,15 +129,15 @@ export function buildSystemPrompt(
     const score =
       typeof memory.similarity === 'number'
         ? ` — pertinence ${formatSimilarity(memory.similarity)}`
-        : '';
+        : ' — mémoire globale';
     return `${index + 1}. [${memory.category}${score}] ${memory.content.trim()}`;
   });
 
   return [
     base,
     '',
-    '### Mémoires contextuelles pertinentes',
-    "Utilise ces informations sur l'utilisateur si elles aident à répondre avec précision :",
+    '### Mémoires contextuelles à long terme (Supabase)',
+    "Ces informations proviennent de la mémoire persistante de l'utilisateur (toutes conversations confondues). Utilise-les systématiquement lorsqu'elles sont pertinentes :",
     ...memoryLines,
   ].join('\n');
 }
@@ -254,7 +255,7 @@ export async function embedText(
     throw new Error("Aucun vecteur d'embedding retourné par l'API Gemini.");
   }
 
-  return values;
+  return normalizeEmbeddingVector(values);
 }
 
 /**
