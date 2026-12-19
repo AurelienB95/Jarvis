@@ -9,7 +9,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   quotaLimit: 500_000,
   quotaResetDay: 1,
   geminiModel: 'gemini-helium',
-  embeddingModel: 'text-embedding-004',
+  embeddingModel: 'gemini-embedding-001',
   similarityThreshold: 0.7,
   maxMemoriesPerQuery: 5,
   systemPrompt:
@@ -61,9 +61,13 @@ export function normalizeAppConfig(raw: Partial<AppConfig> | null | undefined): 
     quotaLimit,
     quotaResetDay: Math.min(31, Math.max(1, resetDay)),
     geminiModel: (merged.geminiModel ?? DEFAULT_APP_CONFIG.geminiModel)?.trim() || DEFAULT_APP_CONFIG.geminiModel,
-    embeddingModel:
-      (merged.embeddingModel ?? DEFAULT_APP_CONFIG.embeddingModel)?.trim() ||
-      DEFAULT_APP_CONFIG.embeddingModel,
+    embeddingModel: (() => {
+      const value = (merged.embeddingModel ?? '').trim();
+      if (!value || value === 'text-embedding-004') {
+        return DEFAULT_APP_CONFIG.embeddingModel;
+      }
+      return value;
+    })(),
     similarityThreshold: threshold,
     maxMemoriesPerQuery: maxMemories,
     systemPrompt:

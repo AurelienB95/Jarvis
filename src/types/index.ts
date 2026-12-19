@@ -29,6 +29,8 @@ export interface ChatAttachment {
   inlineData?: BinaryInlineData;
 }
 
+export type Attachment = ChatAttachment;
+
 export interface Message {
   id: string;
   role: MessageRole;
@@ -39,6 +41,7 @@ export interface Message {
   memoryIds?: string[];
   model?: string;
   attachmentName?: string;
+  attachmentNames?: string[];
   error?: string;
 }
 

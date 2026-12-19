@@ -25,7 +25,7 @@ interface ChatViewProps {
   lastFallbackUsed: boolean;
   onSendMessage: (
     prompt: string,
-    attachment?: ChatAttachment
+    attachments?: ChatAttachment[]
   ) => Promise<Message | null>;
   onMemorizeMessage: (content: string, category: MemoryCategory) => Promise<Memory[]>;
   onUpdatePendingMemory: (
@@ -86,8 +86,8 @@ export function ChatView({
     }
   }, [messages, lastUsedMemories, memoryMap]);
 
-  const handleSend = async (prompt: string, attachment?: ChatAttachment) => {
-    await onSendMessage(prompt, attachment);
+  const handleSend = async (prompt: string, attachments?: ChatAttachment[]) => {
+    await onSendMessage(prompt, attachments);
   };
 
   const handleMemorize = async (content: string, category: MemoryCategory) => {

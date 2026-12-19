@@ -110,10 +110,10 @@ export function useChat(
   const sendMessage = useCallback(
     async (
       rawPrompt: string,
-      attachment?: ChatAttachment
+      attachments: ChatAttachment[] = []
     ): Promise<Message | null> => {
       const prompt = rawPrompt.trim();
-      if (!prompt && !attachment) {
+      if (!prompt && attachments.length === 0) {
         return null;
       }
 
@@ -124,15 +124,22 @@ export function useChat(
         throw new Error(msg);
       }
 
-      const storedContent = buildStoredMessageContent(prompt, attachment?.name);
-      const embeddingQuery = prompt || `Analyse du fichier ${attachment?.name ?? ''}`.trim();
+      const attachmentNames = attachments.map((item) => item.name);
+      const storedContent = buildStoredMessageContent(prompt, attachmentNames);
+      const embeddingQuery =
+        prompt ||
+        (attachmentNames.length > 1
+          ? `Analyse des fichiers ${attachmentNames.join(', ')}`
+          : `Analyse du fichier ${attachmentNames[0] ?? ''}`
+        ).trim();
 
       const tempUserId = `pending-user-${Date.now()}`;
       const optimisticUserMessage: Message = {
         id: tempUserId,
         role: 'user',
         content: storedContent,
-        attachmentName: attachment?.name,
+        attachmentName: attachmentNames.length === 1 ? attachmentNames[0] : undefined,
+        attachmentNames: attachmentNames.length > 0 ? attachmentNames : undefined,
         createdAt: new Date().toISOString(),
         status: 'pending',
       };
@@ -153,13 +160,13 @@ export function useChat(
         const matchedMemories = await matchMemories(config, queryEmbedding);
         setLastUsedMemories(matchedMemories);
 
-        // (3) Génération de la réponse Jarvis avec mémoires + historique récent + pièce jointe éventuelle
+        // (3) Génération de la réponse Jarvis avec mémoires + historique récent + pièces jointes éventuelles
         const generation = await generateJarvisResponse(
           config,
           prompt,
           recentHistory,
           matchedMemories,
-          attachment
+          attachments
         );
         setLastModelUsed(generation.model);
         setLastFallbackUsed(generation.fallbackUsed);
@@ -175,7 +182,8 @@ export function useChat(
 
         const enrichedUser: Message = {
           ...savedUser,
-          attachmentName: attachment?.name,
+          attachmentName: attachmentNames.length === 1 ? attachmentNames[0] : undefined,
+          attachmentNames: attachmentNames.length > 0 ? attachmentNames : undefined,
         };
 
         const savedAssistant = await insertMessage(config, {

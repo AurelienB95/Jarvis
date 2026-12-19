@@ -3,7 +3,9 @@ import type { ChatAttachment } from '../types';
 export const ATTACHMENT_ACCEPT =
   '.pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json';
 
-export const MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10 Mo
+export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
+export const MAX_TOTAL_ATTACHMENT_SIZE_BYTES = 15 * 1024 * 1024; // 15 Mo
+export const MAX_ATTACHMENT_SIZE_BYTES = MAX_TOTAL_ATTACHMENT_SIZE_BYTES;
 
 const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json']);
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
@@ -21,7 +23,8 @@ const EXTENSION_MIME_MAP: Record<string, string> = {
   '.json': 'application/json',
 };
 
-const ATTACHMENT_PREFIX_REGEX = /^\[Fichier joint\s*:\s*([^\]]+)\](?:\r?\n([\s\S]*))?$/;
+const ATTACHMENT_PREFIX_REGEX =
+  /^\[Fichiers?\s+joints?\s*:\s*([^\]]+)\](?:\r?\n([\s\S]*))?$/i;
 
 function getExtension(fileName: string): string {
   const idx = fileName.lastIndexOf('.');
@@ -86,57 +89,173 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo`;
 }
 
-/**
- * Construit le libellé texte propre sauvegardé dans Supabase (`messages`)
- * pour éviter d'y stocker du base64 :
- * `[Fichier joint : devis.pdf]\nTa question`
- */
-export function buildStoredMessageContent(
-  prompt: string,
-  attachmentName?: string
-): string {
-  const cleanPrompt = prompt.trim();
-  const cleanName = attachmentName?.trim();
-  if (!cleanName) {
-    return cleanPrompt;
-  }
-  return cleanPrompt
-    ? `[Fichier joint : ${cleanName}]\n${cleanPrompt}`
-    : `[Fichier joint : ${cleanName}]`;
+export interface FileLikeMetadata {
+  name: string;
+  size: number;
+  type: string;
+  lastModified?: number;
+}
+
+export function getFileKey(file: FileLikeMetadata): string {
+  return `${file.name}::${file.size}::${file.lastModified ?? 0}`;
+}
+
+export function getTotalFilesSize(files: ReadonlyArray<{ size: number }>): number {
+  return files.reduce((sum, file) => sum + (Number.isFinite(file.size) ? file.size : 0), 0);
 }
 
 /**
- * Extrait le nom d'une pièce jointe depuis le libellé sauvegardé dans Supabase.
+ * Valide l'ajout de nouveaux fichiers par rapport aux fichiers déjà sélectionnés :
+ * format autorisé, déduplication, max 5 fichiers et taille totale <= 15 Mo.
  */
-export function parseStoredAttachment(content: string): {
-  attachmentName?: string;
+export function validateAttachmentSelection<T extends FileLikeMetadata>(
+  existingFiles: ReadonlyArray<T>,
+  incomingFiles: ReadonlyArray<T>
+): { accepted: T[]; error: string | null } {
+  const accepted: T[] = [...existingFiles];
+  const seenKeys = new Set(existingFiles.map(getFileKey));
+  let totalSize = getTotalFilesSize(existingFiles);
+  let error: string | null = null;
+
+  for (const file of incomingFiles) {
+    const key = getFileKey(file);
+    if (seenKeys.has(key)) {
+      continue;
+    }
+
+    if (!getAttachmentKind(file.name, file.type)) {
+      error =
+        'Format non pris en charge (.pdf, .png, .jpg, .webp, .txt, .md, .csv, .json).';
+      continue;
+    }
+
+    if (accepted.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+      error = `Limite atteinte : maximum ${MAX_ATTACHMENTS_PER_MESSAGE} fichiers par message.`;
+      break;
+    }
+
+    if (totalSize + file.size > MAX_TOTAL_ATTACHMENT_SIZE_BYTES) {
+      error = `Taille totale limitée à ${formatFileSize(MAX_TOTAL_ATTACHMENT_SIZE_BYTES)} par message.`;
+      continue;
+    }
+
+    seenKeys.add(key);
+    accepted.push(file);
+    totalSize += file.size;
+  }
+
+  return { accepted, error };
+}
+
+/**
+ * Construit le libellé texte propre sauvegardé dans Supabase (`messages`)
+ * pour éviter d'y stocker du base64 :
+ * - 1 fichier : `[Fichier joint : devis.pdf]\nTa question`
+ * - Plusieurs : `[Fichiers joints : plan.pdf, devis.csv]\nTa question`
+ */
+export function buildStoredMessageContent(
+  prompt: string,
+  attachmentNames?: string | ReadonlyArray<string>
+): string {
+  const cleanPrompt = prompt.trim();
+  const names = (
+    Array.isArray(attachmentNames)
+      ? attachmentNames
+      : typeof attachmentNames === 'string'
+        ? [attachmentNames]
+        : []
+  )
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0);
+
+  if (names.length === 0) {
+    return cleanPrompt;
+  }
+
+  const label =
+    names.length === 1
+      ? `[Fichier joint : ${names[0]}]`
+      : `[Fichiers joints : ${names.join(', ')}]`;
+
+  return cleanPrompt ? `${label}\n${cleanPrompt}` : label;
+}
+
+/**
+ * Extrait un ou plusieurs noms de pièces jointes depuis le libellé sauvegardé dans Supabase.
+ */
+export function parseStoredAttachments(content: string): {
+  attachmentNames: string[];
   body: string;
 } {
   const match = content.match(ATTACHMENT_PREFIX_REGEX);
   if (!match) {
-    return { body: content };
+    return { attachmentNames: [], body: content };
   }
+
+  const attachmentNames = match[1]
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0);
+
   return {
-    attachmentName: match[1].trim(),
+    attachmentNames,
     body: (match[2] ?? '').trim(),
   };
 }
 
+export function parseStoredAttachment(content: string): {
+  attachmentName?: string;
+  body: string;
+} {
+  const { attachmentNames, body } = parseStoredAttachments(content);
+  return {
+    attachmentName: attachmentNames[0],
+    body,
+  };
+}
+
 /**
- * Injecte le contenu brut d'une pièce jointe texte dans le prompt envoyé à Gemini.
+ * Injecte le contenu brut de chaque pièce jointe texte dans le prompt envoyé à Gemini :
+ * `--- Fichier : nom.txt ---\n...`
  */
+export function buildTextPromptWithAttachments(
+  prompt: string,
+  attachments: ReadonlyArray<ChatAttachment> = []
+): string {
+  const cleanPrompt = prompt.trim();
+  const textAttachments = attachments.filter(
+    (attachment) =>
+      attachment.kind === 'text' && attachment.textContent !== undefined
+  );
+
+  if (textAttachments.length === 0) {
+    if (cleanPrompt) {
+      return cleanPrompt;
+    }
+    return attachments.length > 1
+      ? 'Analyse ces fichiers joints.'
+      : 'Analyse ce fichier joint.';
+  }
+
+  const blocks = textAttachments.map(
+    (attachment) => `--- Fichier : ${attachment.name} ---\n${attachment.textContent}`
+  );
+  const combinedBlocks = blocks.join('\n\n');
+
+  if (cleanPrompt) {
+    return `${combinedBlocks}\n\n${cleanPrompt}`;
+  }
+
+  return attachments.length > 1
+    ? `${combinedBlocks}\n\nAnalyse ces fichiers joints.`
+    : `${combinedBlocks}\n\nAnalyse ce fichier joint.`;
+}
+
 export function buildTextPromptWithAttachment(
   prompt: string,
   attachment?: ChatAttachment
 ): string {
-  const cleanPrompt = prompt.trim();
-  if (!attachment || attachment.kind !== 'text' || attachment.textContent === undefined) {
-    return cleanPrompt;
-  }
-
-  const header = `[Contenu du fichier joint : ${attachment.name}]`;
-  const block = `${header}\n\`\`\`\n${attachment.textContent}\n\`\`\``;
-  return cleanPrompt ? `${block}\n\n${cleanPrompt}` : `${block}\n\nAnalyse ce fichier.`;
+  return buildTextPromptWithAttachments(prompt, attachment ? [attachment] : []);
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -167,7 +286,9 @@ export async function readChatAttachment(file: File): Promise<ChatAttachment> {
   }
 
   if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
-    throw new Error('Fichier trop volumineux (limite : 10 Mo).');
+    throw new Error(
+      `Fichier trop volumineux (limite : ${formatFileSize(MAX_ATTACHMENT_SIZE_BYTES)}).`
+    );
   }
 
   const mimeType = resolveMimeType(file.name, file.type);

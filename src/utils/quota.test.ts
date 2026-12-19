@@ -20,10 +20,16 @@ import {
 import { mapRoleFromDb, mapRoleToDb } from '../services/supabase';
 import {
   buildSystemPrompt,
+  DEFAULT_EMBEDDING_MODEL,
+  EMBEDDING_OUTPUT_DIMENSIONALITY,
   getModelAttemptChain,
   isQuotaOrRateLimitError,
 } from '../services/gemini';
-import { isConfigComplete, normalizeAppConfig } from '../services/storage';
+import {
+  DEFAULT_APP_CONFIG,
+  isConfigComplete,
+  normalizeAppConfig,
+} from '../services/storage';
 
 test('clampResetDayForMonth gère février non-bissextile et bissextile', () => {
   assert.equal(clampResetDayForMonth(2025, 1, 31), 28);
@@ -136,6 +142,13 @@ test('normalizeAppConfig et isConfigComplete valident la configuration', () => {
   assert.equal(cfg.quotaLimit, 500_000);
   assert.equal(isConfigComplete(cfg), true);
   assert.equal(isConfigComplete({ ...cfg, geminiApiKey: '' }), false);
+  assert.equal(DEFAULT_APP_CONFIG.embeddingModel, 'gemini-embedding-001');
+  assert.equal(DEFAULT_EMBEDDING_MODEL, 'gemini-embedding-001');
+  assert.equal(EMBEDDING_OUTPUT_DIMENSIONALITY, 768);
+  assert.equal(
+    normalizeAppConfig({ embeddingModel: 'text-embedding-004' }).embeddingModel,
+    'gemini-embedding-001'
+  );
 });
 
 test('getModelAttemptChain applique la chaîne de repli 429 attendue', () => {

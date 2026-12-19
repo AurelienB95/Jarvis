@@ -20,8 +20,13 @@ import type { ChatAttachment } from '../../types';
 import {
   ATTACHMENT_ACCEPT,
   formatFileSize,
+  getFileKey,
+  getTotalFilesSize,
   isImageMimeType,
+  MAX_ATTACHMENTS_PER_MESSAGE,
   readChatAttachment,
+  resolveMimeType,
+  validateAttachmentSelection,
 } from '../../utils/attachment';
 
 interface SpeechRecognitionResultAlternativeLike {
@@ -71,7 +76,7 @@ function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null 
 }
 
 interface MessageInputProps {
-  onSend: (text: string, attachment?: ChatAttachment) => Promise<void> | void;
+  onSend: (text: string, attachments?: ChatAttachment[]) => Promise<void> | void;
   disabled?: boolean;
   isSending?: boolean;
   placeholder?: string;
@@ -84,8 +89,8 @@ export function MessageInput({
   placeholder = 'Votre message…',
 }: MessageInputProps) {
   const [value, setValue] = useState('');
-  const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
-  const [isReadingFile, setIsReadingFile] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [isReadingFiles, setIsReadingFiles] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
@@ -179,49 +184,67 @@ export function MessageInput({
     }
   };
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const incoming = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!file) {
+    if (incoming.length === 0) {
       return;
     }
 
-    setFileError(null);
-    setIsReadingFile(true);
-    try {
-      const parsed = await readChatAttachment(file);
-      setAttachment(parsed);
-    } catch (err) {
-      setFileError(
-        err instanceof Error
-          ? err.message
-          : 'Impossible de charger la pièce jointe.'
-      );
-      setAttachment(null);
-    } finally {
-      setIsReadingFile(false);
-    }
+    const { accepted, error } = validateAttachmentSelection(
+      selectedFiles,
+      incoming
+    );
+    setSelectedFiles(accepted);
+    setFileError(error);
   };
 
-  const removeAttachment = () => {
-    setAttachment(null);
+  const removeFile = (targetKey: string) => {
+    setSelectedFiles((prev) => prev.filter((file) => getFileKey(file) !== targetKey));
     setFileError(null);
   };
 
   const submitCurrent = async () => {
     const trimmed = value.trim();
-    if ((!trimmed && !attachment) || disabled || isSending || isReadingFile) {
+    if (
+      (!trimmed && selectedFiles.length === 0) ||
+      disabled ||
+      isSending ||
+      isReadingFiles
+    ) {
       return;
     }
     if (isListening) {
       stopListening();
     }
-    const currentAttachment = attachment ?? undefined;
-    setValue('');
-    setAttachment(null);
-    setSpeechError(null);
+
+    const filesToSend = selectedFiles;
     setFileError(null);
-    await onSend(trimmed, currentAttachment);
+    setSpeechError(null);
+
+    let parsedAttachments: ChatAttachment[] = [];
+    if (filesToSend.length > 0) {
+      setIsReadingFiles(true);
+      try {
+        parsedAttachments = await Promise.all(
+          filesToSend.map((file) => readChatAttachment(file))
+        );
+      } catch (err) {
+        setFileError(
+          err instanceof Error
+            ? err.message
+            : 'Impossible de charger les pièces jointes.'
+        );
+        setIsReadingFiles(false);
+        return;
+      } finally {
+        setIsReadingFiles(false);
+      }
+    }
+
+    setValue('');
+    setSelectedFiles([]);
+    await onSend(trimmed, parsedAttachments);
   };
 
   const handleSubmit = (event: FormEvent) => {
@@ -259,27 +282,44 @@ export function MessageInput({
         </p>
       )}
 
-      {attachment && (
-        <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-200">
-            {isImageMimeType(attachment.mimeType) ? (
-              <ImageIcon className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-            ) : (
-              <FileText className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-            )}
-            <span className="truncate font-medium">{attachment.name}</span>
-            <span className="shrink-0 font-mono text-[11px] text-zinc-500 tabular-nums">
-              {formatFileSize(attachment.size)}
-            </span>
+      {selectedFiles.length > 0 && (
+        <div className="mb-2 space-y-1.5">
+          <div className="flex flex-wrap gap-1.5">
+            {selectedFiles.map((file) => {
+              const key = getFileKey(file);
+              const mimeType = resolveMimeType(file.name, file.type);
+              return (
+                <div
+                  key={key}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#111114] pl-2.5 pr-1 py-1 text-xs text-zinc-200"
+                >
+                  {isImageMimeType(mimeType) ? (
+                    <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+                  )}
+                  <span className="max-w-[140px] truncate font-medium sm:max-w-[180px]">
+                    {file.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-zinc-500 tabular-nums">
+                    {formatFileSize(file.size)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(key)}
+                    aria-label={`Retirer le fichier ${file.name}`}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
-          <button
-            type="button"
-            onClick={removeAttachment}
-            aria-label={`Retirer le fichier ${attachment.name}`}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <p className="px-1 font-mono text-[11px] text-zinc-500 tabular-nums">
+            {selectedFiles.length} / {MAX_ATTACHMENTS_PER_MESSAGE} fichiers ·{' '}
+            {formatFileSize(getTotalFilesSize(selectedFiles))}
+          </p>
         </div>
       )}
 
@@ -287,21 +327,30 @@ export function MessageInput({
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept={ATTACHMENT_ACCEPT}
-          onChange={(e) => void handleFileChange(e)}
+          onChange={handleFileChange}
           className="sr-only"
-          aria-label="Joindre un fichier pour analyse"
+          aria-label="Joindre un ou plusieurs fichiers pour analyse"
         />
 
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={disabled || isReadingFile}
-          aria-label="Joindre un fichier (.pdf, image, .txt, .md, .csv, .json)"
-          title="Joindre un fichier"
+          disabled={
+            disabled ||
+            isReadingFiles ||
+            selectedFiles.length >= MAX_ATTACHMENTS_PER_MESSAGE
+          }
+          aria-label="Joindre des fichiers (.pdf, image, .txt, .md, .csv, .json)"
+          title={
+            selectedFiles.length >= MAX_ATTACHMENTS_PER_MESSAGE
+              ? `Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} fichiers atteint`
+              : 'Joindre des fichiers'
+          }
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition-colors duration-150 hover:bg-zinc-800/80 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 disabled:opacity-40 sm:h-11 sm:w-11"
         >
-          {isReadingFile ? (
+          {isReadingFiles ? (
             <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
           ) : (
             <Paperclip className="h-5 w-5" aria-hidden="true" />
@@ -344,8 +393,8 @@ export function MessageInput({
           disabled={
             disabled ||
             isSending ||
-            isReadingFile ||
-            (value.trim().length === 0 && !attachment)
+            isReadingFiles ||
+            (value.trim().length === 0 && selectedFiles.length === 0)
           }
           aria-label="Envoyer le message"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-zinc-950 transition-colors duration-150 hover:bg-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:bg-zinc-800 disabled:text-zinc-600 sm:h-11 sm:w-11"

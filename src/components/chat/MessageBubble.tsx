@@ -8,7 +8,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { Memory, MemoryCategory, Message } from '../../types';
-import { parseStoredAttachment } from '../../utils/attachment';
+import { parseStoredAttachments } from '../../utils/attachment';
 import { formatTime, formatTokens } from '../../utils/format';
 import { MemoryBadge } from './MemoryBadge';
 
@@ -80,18 +80,31 @@ export function MessageBubble({
   };
 
   if (isUser) {
-    const parsed = parseStoredAttachment(message.content);
-    const attachmentName = message.attachmentName ?? parsed.attachmentName;
-    const displayText = parsed.attachmentName ? parsed.body : message.content;
+    const parsed = parseStoredAttachments(message.content);
+    const attachmentNames =
+      message.attachmentNames && message.attachmentNames.length > 0
+        ? message.attachmentNames
+        : message.attachmentName
+          ? [message.attachmentName]
+          : parsed.attachmentNames;
+    const displayText =
+      parsed.attachmentNames.length > 0 ? parsed.body : message.content;
 
     return (
       <div className="flex justify-end">
         <div className="max-w-[85%] sm:max-w-[72%]">
           <div className="rounded-2xl rounded-br-sm bg-zinc-800/90 px-4 py-3 text-[15px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words">
-            {attachmentName && (
-              <div className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-zinc-900/70 px-2.5 py-1 text-xs font-medium text-sky-300">
-                <Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{attachmentName}</span>
+            {attachmentNames.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap gap-1.5">
+                {attachmentNames.map((name, index) => (
+                  <div
+                    key={`${name}-${index}`}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-zinc-900/70 px-2.5 py-1 text-xs font-medium text-sky-300"
+                  >
+                    <Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{name}</span>
+                  </div>
+                ))}
               </div>
             )}
             {displayText && <p>{displayText}</p>}

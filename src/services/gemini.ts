@@ -7,7 +7,7 @@ import type {
 } from '../types';
 import { formatSimilarity } from '../utils/format';
 import {
-  buildTextPromptWithAttachment,
+  buildTextPromptWithAttachments,
   isImageMimeType,
 } from '../utils/attachment';
 import {
@@ -19,7 +19,8 @@ import {
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 export const SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
 export const FINAL_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
-export const DEFAULT_EMBEDDING_MODEL = 'text-embedding-004';
+export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-001';
+export const EMBEDDING_OUTPUT_DIMENSIONALITY = 768;
 
 /**
  * Construit la chaîne ordonnée des modèles à tenter en cas d'erreur 429 / quota dépassé :
@@ -152,7 +153,7 @@ type InteractionTurn =
 function buildInteractionInput(
   prompt: string,
   history: Message[],
-  attachment?: ChatAttachment
+  attachments: ChatAttachment[] = []
 ): InteractionTurn[] {
   const turns: InteractionTurn[] = [];
 
@@ -177,19 +178,18 @@ function buildInteractionInput(
 
   const finalContent: InteractionContentBlock[] = [];
 
-  if (attachment?.kind === 'binary' && attachment.inlineData) {
-    const { mimeType, data } = attachment.inlineData;
-    finalContent.push({
-      type: isImageMimeType(mimeType) ? 'image' : 'document',
-      mime_type: mimeType,
-      data,
-    });
+  for (const attachment of attachments) {
+    if (attachment.kind === 'binary' && attachment.inlineData) {
+      const { mimeType, data } = attachment.inlineData;
+      finalContent.push({
+        type: isImageMimeType(mimeType) ? 'image' : 'document',
+        mime_type: mimeType,
+        data,
+      });
+    }
   }
 
-  const textPayload =
-    attachment?.kind === 'text'
-      ? buildTextPromptWithAttachment(prompt, attachment)
-      : prompt.trim() || 'Analyse ce fichier joint.';
+  const textPayload = buildTextPromptWithAttachments(prompt, attachments);
 
   finalContent.push({
     type: 'text',
@@ -222,7 +222,8 @@ function extractUsageMetadata(usage: {
 }
 
 /**
- * Génère un vecteur d'embedding avec `text-embedding-004` (ou `config.embeddingModel`).
+ * Génère un vecteur d'embedding de 768 dimensions avec `gemini-embedding-001`
+ * (ou `config.embeddingModel`), compatible avec la colonne `vector(768)` de Supabase.
  */
 export async function embedText(
   config: Pick<AppConfig, 'geminiApiKey' | 'embeddingModel'>,
@@ -234,11 +235,18 @@ export async function embedText(
   }
 
   const ai = createClient(config.geminiApiKey);
-  const model = config.embeddingModel?.trim() || DEFAULT_EMBEDDING_MODEL;
+  const configuredModel = config.embeddingModel?.trim();
+  const model =
+    !configuredModel || configuredModel === 'text-embedding-004'
+      ? DEFAULT_EMBEDDING_MODEL
+      : configuredModel;
 
   const result = await ai.models.embedContent({
     model,
     contents: cleanText,
+    config: {
+      outputDimensionality: EMBEDDING_OUTPUT_DIMENSIONALITY,
+    },
   });
 
   const values = result.embeddings?.[0]?.values;
@@ -260,10 +268,10 @@ export async function generateJarvisResponse(
   prompt: string,
   history: Message[],
   memories: Memory[],
-  attachment?: ChatAttachment
+  attachments: ChatAttachment[] = []
 ): Promise<JarvisGenerationResult> {
   const cleanPrompt = prompt.trim();
-  if (!cleanPrompt && !attachment) {
+  if (!cleanPrompt && attachments.length === 0) {
     throw new Error('Le message utilisateur ne peut pas être vide.');
   }
 
@@ -271,7 +279,7 @@ export async function generateJarvisResponse(
   const primaryModel = config.geminiModel?.trim() || DEFAULT_GEMINI_MODEL;
   const attemptChain = getModelAttemptChain(primaryModel);
   const systemInstruction = buildSystemPrompt(config.systemPrompt, memories);
-  const input = buildInteractionInput(cleanPrompt, history, attachment);
+  const input = buildInteractionInput(cleanPrompt, history, attachments);
 
   const runWithModel = async (
     model: string,
@@ -420,7 +428,7 @@ export async function extractMemoriesFromHistory(
 
 /**
  * Fabrique liée à une instance de `AppConfig`, exposant les signatures directes
- * `embedText(text)`, `generateJarvisResponse(prompt, history, memories, attachment?)`
+ * `embedText(text)`, `generateJarvisResponse(prompt, history, memories, attachments?)`
  * et `extractMemoriesFromHistory(messages)`.
  */
 export function createGeminiService(config: AppConfig) {
@@ -430,8 +438,8 @@ export function createGeminiService(config: AppConfig) {
       prompt: string,
       history: Message[],
       memories: Memory[],
-      attachment?: ChatAttachment
-    ) => generateJarvisResponse(config, prompt, history, memories, attachment),
+      attachments?: ChatAttachment[]
+    ) => generateJarvisResponse(config, prompt, history, memories, attachments),
     extractMemoriesFromHistory: (messages: Message[]) =>
       extractMemoriesFromHistory(config, messages),
   };
